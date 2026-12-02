@@ -1,69 +1,50 @@
-import React from 'react';
+export default function DriverOrders({ orders, onTogglePaymentMethod, driverMap, showDriver, emptyMessage }) {
+  if (!orders.length) return <p className="rider-empty">{emptyMessage}</p>;
 
-export default function DriverTable({ orders, onTogglePaymentMethod, driverMap, temp = false }) {
   return (
-    <div className="overflow-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className={`border-b text-left ${temp ? 'bg-amber-50' : 'bg-slate-50'}`}>
-            <th className="py-2 px-3">客户</th>
-            <th className="py-2 px-3">电话</th>
-            <th className="py-2 px-3">地址</th>
-            <th className="py-2 px-3">备注</th>
-            <th className="py-2 px-3">订单量</th>
-            <th className="py-2 px-3">支付</th>
-          </tr>
-        </thead>
-        <tbody>
-          {orders.map((o) => (
-            <tr key={o.id} className={`border-b ${temp ? 'bg-amber-50' : driverMap[o.driverId]?.colorClass || 'bg-white'}`}>
-              <td className="py-2 px-3 font-medium">
-                <div className="flex items-center gap-2">
-                  <span>{o.customerId}</span>
-                  {o.isFreeMeal && <span className="text-xs px-2 py-1 rounded bg-emerald-100 text-emerald-700">免餐</span>}
-                </div>
-              </td>
-              <td className="py-2 px-3">
-                <a href={`tel:${o.phone}`} className="text-blue-600 underline">
-                  {o.phone}
-                </a>
-              </td>
-              <td className="py-2 px-3">{o.address}</td>
-              <td className="py-2 px-3">{o.note || '-'}</td>
-              <td className="py-2 px-3">x{o.qty}</td>
-              <td className="py-2 px-3">
+    <ul className="rider-order-list">
+      {orders.map((order) => {
+        const riderName = showDriver && driverMap[order.driverId]?.name;
+        const paymentMethod = order.paymentMethod || 'other';
+
+        return (
+          <li className="rider-order" key={order.id}>
+            <div className="rider-order-heading">
+              <h3>{order.customerId}</h3>
+              {order.isFreeMeal && <span className="rider-free-meal">免餐</span>}
+              <span className="rider-quantity" aria-label={`${order.qty} 份`}>×{order.qty}</span>
+            </div>
+            <div className="rider-order-details">
+              <p>地址：{order.address || '—'}</p>
+              {order.note && <p>备注：{order.note}</p>}
+              {riderName && <p className="rider-order-assignee">骑手：{riderName}</p>}
+            </div>
+            <div className="rider-order-actions">
+              {order.phone ? (
+                <a
+                  className="rider-call"
+                  href={`tel:${order.phone}`}
+                  aria-label={`拨打电话：${order.customerId}，${order.phone}`}
+                >拨打电话</a>
+              ) : <span className="rider-no-phone">无联系电话</span>}
+              <label className="rider-payment">
+                <span>支付方式</span>
                 <select
-                  value={o.paymentMethod || 'other'}
-                  onChange={(e) => onTogglePaymentMethod(o.id, e.target.value)}
-                  className={
-                    `rounded border px-2 py-1 font-medium ${
-                      o.paymentMethod === 'cash'
-                        ? 'bg-amber-100 text-orange-700 border-amber-300'
-                        : o.paymentMethod === 'wechat'
-                          ? 'bg-emerald-100 text-emerald-700 border-emerald-300'
-                          : o.paymentMethod === 'transfer'
-                            ? 'bg-purple-50 text-slate-700 border-slate-300'
-                            : 'bg-slate-100 text-slate-700 border-slate-300'
-                    }`
-                  }
+                  aria-label={`支付方式：${order.customerId}`}
+                  value={paymentMethod}
+                  data-payment-method={paymentMethod}
+                  onChange={(e) => onTogglePaymentMethod(order.id, e.target.value)}
                 >
                   <option value="other">其他</option>
                   <option value="wechat">微信</option>
                   <option value="transfer">转账</option>
                   <option value="cash">现金</option>
                 </select>
-              </td>
-            </tr>
-          ))}
-          {orders.length === 0 && (
-            <tr>
-              <td colSpan={6} className="py-8 text-center text-slate-500">
-                暂无订单。
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
+              </label>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

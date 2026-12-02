@@ -1,59 +1,75 @@
-import React from 'react';
-import DriverTable from '../orders/DriverTable';
+import DriverOrders from '../orders/DriverTable';
+import './DriverTab.css';
 
 export default function DriverTab({
-  driverViewMode,
-  setDriverViewMode,
+  todayOrdersDate,
+  setTodayOrdersDate,
   driverPageFilter,
   setDriverPageFilter,
   drivers,
-  getDriverColorClass,
   driverMap,
   normalDriverOrders,
   tempDriverOrders,
   updatePaymentMethod,
+  ordersLoading,
+  ordersTableError,
+  onRefresh,
+  refreshAvailable,
 }) {
+  const showDriver = driverPageFilter === 'all';
+  const showEmpty = !ordersLoading && !ordersTableError;
+
   return (
-    <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow p-5 space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="font-semibold text-lg">司机端</h2>
-            <div className="text-sm text-slate-500">支持按司机筛选；后续可扩展为司机账号模式，只显示自己的订单。</div>
-          </div>
-          <div className="flex flex-wrap gap-3 items-end">
-            <div>
-              <div className="text-sm text-slate-600 mb-1">查看模式</div>
-              <div className="flex gap-2">
-                <button onClick={() => setDriverViewMode('admin')} className={`px-3 py-2 rounded-lg border ${driverViewMode === 'admin' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white'}`}>管理视角</button>
-                <button onClick={() => { setDriverViewMode('driver'); if (driverPageFilter === 'all' && drivers?.[0]?.id) setDriverPageFilter(drivers[0].id); }} className={`px-3 py-2 rounded-lg border ${driverViewMode === 'driver' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white'}`}>司机账号预留</button>
-              </div>
-            </div>
-            <div>
-              <div className="text-sm text-slate-600 mb-1">按司机筛选</div>
-              <div className="flex gap-2 flex-wrap">
-                <button onClick={() => setDriverPageFilter('all')} disabled={driverViewMode === 'driver'} className={`px-3 py-2 rounded-lg border ${driverPageFilter === 'all' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white'} ${driverViewMode === 'driver' ? 'opacity-50 cursor-not-allowed' : ''}`}>全部</button>
-                {(drivers || []).map((driver, index) => (
-                  <button key={driver.id} onClick={() => setDriverPageFilter(driver.id)} className={`px-3 py-2 rounded-lg border ${driverPageFilter === driver.id ? 'bg-slate-900 text-white border-slate-900' : `${getDriverColorClass(index)} border-slate-300`}`}>{driver.name}</button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-        <div className="rounded-xl border bg-slate-50 p-3 text-sm text-slate-600">
-          {driverViewMode === 'admin' ? '当前为管理视角：可切换查看全部司机或指定司机。' : `当前为司机账号预留视角：正式上线后该角色登录只显示自己的订单。当前模拟显示 ${driverMap[driverPageFilter]?.name || '未选择司机'} 的订单。`}
-        </div>
+    <div className="rider-workspace">
+      <header className="rider-header">
+        <h1>骑手端</h1>
+        <button type="button" onClick={onRefresh} disabled={ordersLoading || !refreshAvailable}>
+          {ordersLoading ? '刷新中' : '刷新'}
+        </button>
+      </header>
+
+      <div className="rider-filters">
+        <label>
+          <span>日期</span>
+          <input type="date" value={todayOrdersDate} onChange={(e) => setTodayOrdersDate(e.target.value)} />
+        </label>
+        <label>
+          <span>骑手</span>
+          <select value={driverPageFilter} onChange={(e) => setDriverPageFilter(e.target.value)}>
+            <option value="all">全部骑手</option>
+            {drivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
+          </select>
+        </label>
       </div>
 
-      <div className="bg-white rounded-2xl shadow p-5">
-        <h2 className="font-semibold text-lg mb-4">司机端 · 今日正常订单</h2>
-        <DriverTable orders={normalDriverOrders} onTogglePaymentMethod={updatePaymentMethod} driverMap={driverMap} />
-      </div>
-      <div className="bg-slate-50 border border-slate-300 rounded-2xl shadow p-5">
-        <h2 className="font-semibold text-lg mb-4">司机端 · 晚餐区</h2>
-        <DriverTable orders={tempDriverOrders} onTogglePaymentMethod={updatePaymentMethod} driverMap={driverMap} temp />
-        {tempDriverOrders.length === 0 && <div className="text-sm text-slate-500 mt-3">当前筛选条件下暂无晚餐订单。</div>}
-      </div>
+      {ordersLoading && <p className="rider-status" role="status">正在读取订单…</p>}
+      {ordersTableError && <p className="rider-status rider-error" role="alert">{ordersTableError}</p>}
+
+      {(normalDriverOrders.length > 0 || showEmpty) && (
+        <section className="rider-order-section" aria-labelledby="rider-normal-orders">
+          <h2 id="rider-normal-orders">正常订单</h2>
+          <DriverOrders
+            orders={normalDriverOrders}
+            onTogglePaymentMethod={updatePaymentMethod}
+            driverMap={driverMap}
+            showDriver={showDriver}
+            emptyMessage="所选日期暂无正常订单。"
+          />
+        </section>
+      )}
+
+      {(tempDriverOrders.length > 0 || showEmpty) && (
+        <section className="rider-order-section rider-dinner" aria-labelledby="rider-dinner-orders">
+          <h2 id="rider-dinner-orders">晚餐</h2>
+          <DriverOrders
+            orders={tempDriverOrders}
+            onTogglePaymentMethod={updatePaymentMethod}
+            driverMap={driverMap}
+            showDriver={showDriver}
+            emptyMessage="所选日期暂无晚餐订单。"
+          />
+        </section>
+      )}
     </div>
   );
 }

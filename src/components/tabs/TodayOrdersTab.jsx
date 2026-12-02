@@ -1,17 +1,96 @@
-import React from 'react';
-import { Field } from '../common/FormBits';
+import { useEffect, useId, useRef, useState } from 'react';
+import './merchant-orders.css';
 
-function getPaymentMethodStyle(paymentMethod) {
-  if (paymentMethod === 'wechat') {
-    return { backgroundColor: '#dcfce7', color: '#166534', borderColor: '#86efac' };
+const money = (amount) => `£${Number(amount || 0).toFixed(2)}`;
+const dateFormat = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+});
+
+function OrderActions({ order, index, orderCount, onMove, onEdit, onDelete }) {
+  const [open, setOpen] = useState(false);
+  const container = useRef(null);
+  const trigger = useRef(null);
+  const disclosureId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    function closeOnOutsidePress(event) {
+      if (!container.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', closeOnOutsidePress);
+    return () => document.removeEventListener('pointerdown', closeOnOutsidePress);
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
   }
-  if (paymentMethod === 'transfer') {
-    return { backgroundColor: '#ede9fe', color: '#5b21b6', borderColor: '#c4b5fd' };
+
+  function run(action) {
+    close();
+    action();
   }
-  if (paymentMethod === 'cash') {
-    return { backgroundColor: '#fef3c7', color: '#92400e', borderColor: '#fcd34d' };
-  }
-  return { backgroundColor: '#f1f5f9', color: '#334155', borderColor: '#cbd5e1' };
+
+  return (
+    <div
+      ref={container}
+      className={`merchant-row-actions${index === orderCount - 1 && index > 0 ? ' merchant-row-actions-above' : ''}`}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          event.preventDefault();
+          close();
+        }
+      }}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        className="merchant-action-trigger"
+        aria-label={`${order.customerId}的订单操作`}
+        aria-expanded={open}
+        aria-controls={disclosureId}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <circle cx="4" cy="10" r="1.25" />
+          <circle cx="10" cy="10" r="1.25" />
+          <circle cx="16" cy="10" r="1.25" />
+        </svg>
+      </button>
+      <div id={disclosureId} className="merchant-action-options" hidden={!open}>
+        <button type="button" disabled={index === 0} onClick={() => run(() => onMove(order.id, 'up'))}>上移</button>
+        <button type="button" disabled={index === orderCount - 1} onClick={() => run(() => onMove(order.id, 'down'))}>下移</button>
+        <button type="button" onClick={() => run(() => onEdit(order))}>修改订单</button>
+        <button type="button" className="merchant-danger" onClick={() => run(() => onDelete(order.id))}>删除订单</button>
+      </div>
+    </div>
+  );
+}
+
+function PaymentBreakdown({ items }) {
+  return (
+    <details className="merchant-payment-breakdown">
+      <summary>
+        支付明细
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </summary>
+      <dl className="merchant-payment-totals">
+        {items.map(({ value, label, count, amount }) => (
+          <div key={value}>
+            <dt>{label}</dt>
+            <dd>{count} 单 <span>{money(amount)}</span></dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
 }
 
 export default function TodayOrdersTab({
@@ -22,7 +101,6 @@ export default function TodayOrdersTab({
   todayDriverFilter,
   setTodayDriverFilter,
   drivers,
-  getDriverColorClass,
   currentDayOrders,
   todaySummary,
   driverMap,
@@ -32,135 +110,152 @@ export default function TodayOrdersTab({
   moveOrder,
   editOrder,
   deleteOrder,
+  onRefresh,
+  onNewOrder,
+  refreshAvailable,
 }) {
+  const showRows = currentDayOrders.length > 0;
+  const waitingForData = !showRows && (ordersLoading || ordersTableError);
+  const selectedDay = new Date(`${todayOrdersDate}T00:00:00`);
+  const paymentMethods = todaySummary.paymentBreakdown;
+  const metrics = [
+    ['订单数', todaySummary.totalOrders],
+    ['总份数', todaySummary.totalQty],
+    ['订单金额', money(todaySummary.totalAmount)],
+    ['免餐单数', todaySummary.freeMealCount],
+  ];
+
   return (
-    <div className="bg-white rounded-2xl shadow p-5 space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <section className="merchant-page" aria-labelledby="merchant-today-title">
+      <header className="merchant-page-heading">
         <div>
-          <h2 className="font-semibold text-lg">今日订单列表</h2>
-          <div className="text-sm text-slate-500">在这里确认支付方式、调整顺序、筛选司机。不同司机订单用不同背景色区分，支付方式所有人可改，其余编辑仅管理员可操作。</div>
+          <h1 id="merchant-today-title">今日订单</h1>
+          {!Number.isNaN(selectedDay.getTime()) && (
+            <time className="merchant-heading-date" dateTime={todayOrdersDate}>{dateFormat.format(selectedDay)}</time>
+          )}
         </div>
-        {ordersLoading && <div className="text-sm text-slate-500">正在从 Supabase 读取订单...</div>}
-        {ordersTableError && <div className="text-sm text-red-600">{ordersTableError}</div>}
+        <div className="merchant-heading-actions">
+          <button type="button" className="merchant-button" onClick={onRefresh} disabled={!refreshAvailable || ordersLoading}>
+            刷新
+          </button>
+          <button type="button" className="merchant-button merchant-button-primary" onClick={onNewOrder}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            新建订单
+          </button>
+        </div>
+      </header>
 
-        <div className="flex gap-3 items-end flex-wrap">
-          <Field label="查看日期"><input type="date" value={todayOrdersDate} onChange={(e) => setTodayOrdersDate(e.target.value)} className="rounded-lg border p-2" /></Field>
-          <div>
-            <div className="text-sm text-slate-600 mb-1">按司机筛选</div>
-            <div className="flex gap-2 flex-wrap">
-              <button onClick={() => setTodayDriverFilter('all')} className={`px-3 py-2 rounded-lg border ${todayDriverFilter === 'all' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white'}`}>全部</button>
-              {(drivers || []).map((driver, index) => (
-                <button
-                  key={driver.id}
-                  onClick={() => setTodayDriverFilter(driver.id)}
-                  className={`px-3 py-2 rounded-lg border ${todayDriverFilter === driver.id ? 'bg-slate-900 text-white border-slate-900' : `${getDriverColorClass(index)} border-slate-300`}`}
-                >
-                  {driver.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid gap-3 md:grid-cols-4">
-        <div className="rounded-xl border bg-slate-50 p-3">
-          <div className="text-xs text-slate-500">订单数</div>
-          <div className="text-xl font-bold">{todaySummary.totalOrders}</div>
-        </div>
-        <div className="rounded-xl border bg-blue-50 p-3">
-          <div className="text-xs text-slate-500">总份数</div>
-          <div className="text-xl font-bold">{todaySummary.totalQty}</div>
-        </div>
-        <div className="rounded-xl border bg-emerald-50 p-3">
-          <div className="text-xs text-slate-500">今日营收</div>
-          <div className="text-xl font-bold">£{Number(todaySummary.totalAmount || 0).toFixed(2)}</div>
-        </div>
-        <div className="rounded-xl border bg-amber-50 p-3">
-          <div className="text-xs text-slate-500">免餐单数</div>
-          <div className="text-xl font-bold">{todaySummary.freeMealCount}</div>
-        </div>
-      </div>
-
-      <div className="grid gap-3 md:grid-cols-4">
-        {todaySummary.paymentBreakdown.map((item) => (
-          <div key={item.value} className="rounded-xl border p-3" style={item.style}>
-            <div className="text-xs" style={{ opacity: 0.8 }}>{item.label}</div>
-            <div className="font-semibold">{item.count} 单</div>
-            <div className="text-sm">£{Number(item.amount || 0).toFixed(2)}</div>
+      <dl className="merchant-metrics merchant-panel">
+        {metrics.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{waitingForData ? '—' : value}</dd>
           </div>
         ))}
-      </div>
+      </dl>
 
-      <div className="overflow-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b bg-slate-50 text-left">
-              <th className="py-2 px-3">顺序</th>
-              <th className="py-2 px-3">客户</th>
-              <th className="py-2 px-3">司机</th>
-              <th className="py-2 px-3">数量</th>
-              <th className="py-2 px-3">地址</th>
-              <th className="py-2 px-3">电话</th>
-              <th className="py-2 px-3">备注</th>
-              <th className="py-2 px-3">支付方式</th>
-              <th className="py-2 px-3">调整</th>
-              <th className="py-2 px-3">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {currentDayOrders.map((o, index) => {
-              const driver = driverMap[o.driverId];
-              return (
-                <tr key={o.id} className={`border-b ${o.isTemp ? 'bg-amber-50' : driver?.colorClass || 'bg-white'}`}>
-                  <td className="py-2 px-3">{index + 1}</td>
-                  <td className="py-2 px-3 font-medium"><div className="flex items-center gap-2"><span>{o.customerId}</span>{o.isFreeMeal && <span className="text-xs px-2 py-1 rounded bg-emerald-100 text-emerald-700">免餐</span>}</div></td>
-                  <td className="py-2 px-3">
+      <div className="merchant-panel merchant-orders-panel">
+        <div className="merchant-filters">
+          <label>
+            <span>查看日期</span>
+            <input type="date" className="merchant-control" value={todayOrdersDate} onChange={(event) => setTodayOrdersDate(event.target.value)} />
+          </label>
+          <label>
+            <span>骑手</span>
+            <select className="merchant-control" value={todayDriverFilter} onChange={(event) => setTodayDriverFilter(event.target.value)}>
+              <option value="all">全部骑手</option>
+              {drivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
+            </select>
+          </label>
+          <PaymentBreakdown items={paymentMethods} />
+        </div>
+
+        {ordersTableError && <div className="merchant-message merchant-message-error" role="alert">{ordersTableError}</div>}
+        {ordersLoading && <div className={showRows ? 'merchant-message' : 'merchant-empty'} role="status">正在读取订单…</div>}
+        {!showRows && !ordersLoading && !ordersTableError && (
+          <div className="merchant-empty">
+            <p>{todayDriverFilter === 'all' ? '所选日期暂无订单' : '该骑手在所选日期暂无订单'}</p>
+            {todayDriverFilter !== 'all' && (
+              <button type="button" className="merchant-button" onClick={() => setTodayDriverFilter('all')}>查看全部骑手</button>
+            )}
+          </div>
+        )}
+        {showRows && (
+          <table className={`merchant-orders-table${isAdmin ? ' merchant-orders-editable' : ''}`} aria-label="订单列表" role="table">
+            <colgroup>
+              <col className="merchant-col-sequence" />
+              <col />
+              <col className="merchant-col-rider" />
+              <col className="merchant-col-quantity" />
+              <col className="merchant-col-payment" />
+              {isAdmin && <col className="merchant-col-actions" />}
+            </colgroup>
+            <thead role="rowgroup">
+              <tr role="row">
+                <th scope="col" role="columnheader">顺序</th>
+                <th scope="col" role="columnheader">客户与配送信息</th>
+                <th scope="col" role="columnheader">骑手</th>
+                <th scope="col" role="columnheader">数量</th>
+                <th scope="col" role="columnheader">支付方式</th>
+                {isAdmin && <th scope="col" role="columnheader">操作</th>}
+              </tr>
+            </thead>
+            <tbody role="rowgroup">
+              {currentDayOrders.map((order, index) => (
+                <tr key={order.id} role="row">
+                  <td className="merchant-order-sequence" role="cell"><span className="merchant-mobile-sequence">顺序 </span>{index + 1}</td>
+                  <td className="merchant-order-customer" role="cell">
+                    <div className="merchant-customer-name">
+                      <strong>{order.customerId}</strong>
+                      {order.isTemp && <span className="merchant-dinner">晚餐</span>}
+                      {order.isFreeMeal && <span className="merchant-free-meal">免餐</span>}
+                    </div>
+                    {order.address && <div className="merchant-order-address">{order.address}</div>}
+                    {order.phone && <a className="merchant-order-phone" href={`tel:${order.phone}`}>{order.phone}</a>}
+                    {order.note && <div className="merchant-order-note">备注：{order.note}</div>}
+                  </td>
+                  <td className="merchant-order-rider" role="cell">
+                    <span className="merchant-mobile-label">骑手</span>
+                    {isAdmin ? (
+                      <select
+                        aria-label={`${order.customerId}的骑手`}
+                        className="merchant-control"
+                        value={order.driverId || ''}
+                        onChange={(event) => updateOrder(order.id, { driverId: event.target.value })}
+                      >
+                        {!drivers.some((driver) => driver.id === order.driverId) && (
+                          <option value={order.driverId || ''} disabled>{driverMap[order.driverId]?.name || '未分配'}</option>
+                        )}
+                        {drivers.map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
+                      </select>
+                    ) : <span>{driverMap[order.driverId]?.name || '未分配'}</span>}
+                  </td>
+                  <td className="merchant-order-quantity" role="cell">{order.qty} 份</td>
+                  <td className="merchant-order-payment" role="cell">
+                    <span className="merchant-mobile-label">支付方式</span>
                     <select
-                      value={o.driverId || ''}
-                      onChange={(e) => updateOrder(o.id, { driverId: e.target.value })}
-                      disabled={!isAdmin}
-                      className={`rounded border p-1 bg-white ${!isAdmin ? 'opacity-50 cursor-not-allowed' : ''}`}
+                      aria-label={`${order.customerId}的支付方式`}
+                      className="merchant-control"
+                      data-payment={order.paymentMethod}
+                      value={paymentMethods.some(({ value }) => value === order.paymentMethod) ? order.paymentMethod : 'other'}
+                      onChange={(event) => updatePaymentMethod(order.id, event.target.value)}
                     >
-                      {(drivers || []).map((driver) => <option key={driver.id} value={driver.id}>{driver.name}</option>)}
+                      {paymentMethods.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
                     </select>
                   </td>
-                  <td className="py-2 px-3">x{o.qty}</td>
-                  <td className="py-2 px-3">{o.address}</td>
-                  <td className="py-2 px-3">{o.phone}</td>
-                  <td className="py-2 px-3">{o.note || '-'}</td>
-                  <td className="py-2 px-3">
-                    <select
-                      value={o.paymentMethod}
-                      onChange={(e) => updatePaymentMethod(o.id, e.target.value)}
-                      className="rounded border p-1 font-medium"
-                      style={getPaymentMethodStyle(o.paymentMethod)}
-                    >
-                      <option value="other" style={getPaymentMethodStyle('other')}>其他</option>
-                      <option value="wechat" style={getPaymentMethodStyle('wechat')}>微信</option>
-                      <option value="transfer" style={getPaymentMethodStyle('transfer')}>转账</option>
-                      <option value="cash" style={getPaymentMethodStyle('cash')}>现金</option>
-                    </select>
-                  </td>
-                  <td className="py-2 px-3">
-                    <div className="flex gap-2 flex-wrap">
-                      <button type="button" onClick={() => moveOrder(o.id, 'up')} disabled={!isAdmin} className={`px-2 py-1 rounded border bg-white ${!isAdmin ? 'opacity-50 cursor-not-allowed' : ''}`}>上移</button>
-                      <button type="button" onClick={() => moveOrder(o.id, 'down')} disabled={!isAdmin} className={`px-2 py-1 rounded border bg-white ${!isAdmin ? 'opacity-50 cursor-not-allowed' : ''}`}>下移</button>
-                    </div>
-                  </td>
-                  <td className="py-2 px-3">
-                    <div className="flex gap-2 flex-wrap">
-                      <button onClick={() => editOrder(o)} disabled={!isAdmin} className={`px-2 py-1 rounded border bg-blue-50 text-blue-700 border-blue-200 ${!isAdmin ? 'opacity-50 cursor-not-allowed' : ''}`}>修改</button>
-                      <button onClick={() => deleteOrder(o.id)} disabled={!isAdmin} className={`px-2 py-1 rounded border bg-red-50 text-red-700 border-red-200 ${!isAdmin ? 'opacity-50 cursor-not-allowed' : ''}`}>删除</button>
-                    </div>
-                  </td>
+                  {isAdmin && (
+                    <td className="merchant-order-actions" role="cell">
+                      <OrderActions order={order} index={index} orderCount={currentDayOrders.length} onMove={moveOrder} onEdit={editOrder} onDelete={deleteOrder} />
+                    </td>
+                  )}
                 </tr>
-              );
-            })}
-            {currentDayOrders.length === 0 && <tr><td colSpan={10} className="py-8 text-center text-slate-500">当前日期暂无订单。</td></tr>}
-          </tbody>
-        </table>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
-    </div>
+    </section>
   );
 }

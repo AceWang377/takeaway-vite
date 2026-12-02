@@ -28,7 +28,6 @@ export default function SettingsTab({
   return (
     <div className="bg-white rounded-2xl shadow p-5 max-w-5xl space-y-6">
       <div>
-        <h2 className="font-semibold text-lg mb-4">设置</h2>
         <div className="grid md:grid-cols-2 gap-4">
           <Field label="单份餐食定价 (£)"><input type="number" step="0.01" value={settings.mealPrice} onChange={(e) => { const next = { ...settings, mealPrice: Number(e.target.value || 0) }; setSettings(next); setOrders((prev) => { const updated = refreshFreeMealStatus(prev, customers, next); ordersRef.current = updated; return updated; }); }} onBlur={() => persistSettings(settings)} className="w-full rounded-lg border p-2" /></Field>
           <Field label="初始现金余额 (£)"><input type="number" step="0.01" value={settings.initialCash} onChange={(e) => { const next = { ...settings, initialCash: Number(e.target.value || 0) }; setSettings(next); }} onBlur={() => persistSettings(settings)} className="w-full rounded-lg border p-2" /></Field>
@@ -64,7 +63,7 @@ export default function SettingsTab({
       </div>
 
       <div className="text-sm text-slate-600">
-        规则说明：现金付费订单每累计 10 单，系统自动给该客户累积 1 份免餐资格。客户库中可手动录入既有现金支付历史，系统会与后续实时现金订单连续计算。统计页可按时间区间自动计算每位司机的配送费，并一键写入现金流的"送餐费"。司机端当前支持顶部按司机筛选；同时已预留未来账号权限结构，正式上线后可让司机登录后只看自己的订单。
+        规则说明：现金付费订单每累计 10 单，系统自动给该客户累积 1 份免餐资格。客户库中可手动录入既有现金支付历史，系统会与后续实时现金订单连续计算。统计页可按时间区间自动计算每位司机的配送费，并一键写入现金流的"送餐费"。
       </div>
     </div>
   );

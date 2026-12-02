@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from './services/supabaseClient';
 import {
   listAllOrders,
@@ -37,7 +37,7 @@ import {
   getAppSettings,
   upsertAppSettings,
 } from './services/settings';
-import { Field } from './components/common/FormBits';
+import WorkspaceShell from './components/common/WorkspaceShell';
 import DriverTab from './components/tabs/DriverTab';
 import CashflowTab from './components/tabs/CashflowTab';
 import OrdersTab from './components/tabs/OrdersTab';
@@ -198,24 +198,22 @@ const seedOrders = [];
 
 const seedExpenses = [];
 
-const TABS = [
-  ['orders', '录单'],
-  ['todayOrders', '今日订单'],
-  ['customers', '客户库'],
-  ['dashboard', '统计'],
-  ['cashflow', '现金流'],
-  ['driver', '司机端'],
-  ['settings', '设置'],
-];
+function emptyOrderForm(date, driverId = '') {
+  return { date, customerId: '', address: '', phone: '', qty: 1, note: '', isTemp: false, driverId };
+}
 
-const ACTIVE_TAB_STORAGE_KEY = 'takeaway-active-tab';
+function normalizeDriverName(name) {
+  return String(name || '').trim().toLowerCase();
+}
 
 export default function TakeawayOrder() {
-  const [activeTab, setActiveTab] = useState(() => window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) || 'orders');
+  const [activeTab, setActiveTab] = useState(() => (
+    new URLSearchParams(window.location.search).get('view') === 'driver' ? 'driver' : 'todayOrders'
+  ));
   const [customers, setCustomers] = useState(seedCustomers);
   const [orders, setOrders] = useState(seedOrders);
-  // New to supabase
-  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersLoading, setOrdersLoading] = useState(Boolean(supabase));
+  const [ordersReadError, setOrdersReadError] = useState(supabase ? '' : '订单服务未配置。');
   const [ordersTableError, setOrdersTableError] = useState('');
 
   const [expenses, setExpenses] = useState(seedExpenses);
@@ -227,14 +225,15 @@ export default function TakeawayOrder() {
   const [todayOrdersDate, setTodayOrdersDate] = useState(todayStr());
   const [todayDriverFilter, setTodayDriverFilter] = useState('all');
   const [driverPageFilter, setDriverPageFilter] = useState('all');
-  const [driverViewMode, setDriverViewMode] = useState('admin');
   const [newDriverName, setNewDriverName] = useState('');
   const [newDriverRate, setNewDriverRate] = useState('1.2');
-  const [adminEmailInput, setAdminEmailInput] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
   const [authUserEmail, setAuthUserEmail] = useState('');
-  const syncError = '';
+  const accountDialogRef = useRef(null);
   const ordersRef = useRef(seedOrders);
+  const ordersRequestRef = useRef(0);
+  const pendingPaymentsRef = useRef(new Map());
+  const paymentWritesRef = useRef(Promise.resolve());
   const customersRef = useRef(seedCustomers);
   const expensesRef = useRef(seedExpenses);
   const menusByDateRef = useRef({ [todayStr()]: '宫保鸡丁 + 米饭' });
@@ -242,16 +241,8 @@ export default function TakeawayOrder() {
   const driversRef = useRef(seedSettings.drivers || []);
   const allDriversRef = useRef(seedSettings.drivers || []);
 
-  const [orderForm, setOrderForm] = useState({
-    date: todayStr(),
-    customerId: '',
-    address: '',
-    phone: '',
-    qty: 1,
-    note: '',
-    isTemp: false,
-    driverId: seedSettings.drivers?.[0]?.id || '',
-  });
+  const [orderForm, setOrderForm] = useState(() => emptyOrderForm(todayStr()));
+  const [orderSaving, setOrderSaving] = useState(false);
 
   const [customerSearch, setCustomerSearch] = useState('');
   const [newCustomerForm, setNewCustomerForm] = useState({
@@ -279,7 +270,13 @@ export default function TakeawayOrder() {
   }, [customers]);
 
   useEffect(() => {
-    window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    const url = new URL(window.location.href);
+    if (activeTab === 'driver') {
+      url.searchParams.set('view', 'driver');
+    } else if (url.searchParams.get('view') === 'driver') {
+      url.searchParams.delete('view');
+    }
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
   }, [activeTab]);
 
   useEffect(() => {
@@ -474,38 +471,23 @@ export default function TakeawayOrder() {
     }
   }
 
-  async function sendAdminMagicLink() {
-    const email = adminEmailInput.trim();
-    if (!email) {
-      setOrdersTableError('请先输入管理员邮箱');
-      return;
-    }
+  async function sendAdminMagicLink(email) {
+    if (!supabase) throw new Error('登录服务未配置。');
     const { error } = await supabase.auth.signInWithOtp({
       email,
-      options: {
-        emailRedirectTo: window.location.origin,
-      },
+      options: { emailRedirectTo: window.location.origin },
     });
-    if (error) {
-      setOrdersTableError(error.message || '发送登录链接失败');
-      return;
-    }
-    setOrdersTableError('管理员登录链接已发送，请去邮箱点击 Magic Link。');
-    window.alert('Magic link sent. Please check your email inbox (and spam folder).');
+    if (error) throw error;
   }
 
   async function logoutAdmin() {
-    await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut();
+    if (error) throw error;
     setIsAdmin(false);
     setAuthUserEmail('');
   }
 
-
-  function normalizeDriverName(name) {
-    return String(name || '').trim().toLowerCase();
-  }
-
-  function getCanonicalDriverId(rawDriverId) {
+  const getCanonicalDriverId = useCallback((rawDriverId) => {
     if (!rawDriverId) return rawDriverId || '';
     const activeDrivers = driversRef.current || [];
     const allDrivers = allDriversRef.current || activeDrivers;
@@ -527,31 +509,39 @@ export default function TakeawayOrder() {
     if (activeDrivers.some((d) => d.id === rawDriverId)) return rawDriverId;
 
     return rawDriverId;
-  }
+  }, []);
 
-  function canonicalizeOrderDriver(order) {
+  const canonicalizeOrderDriver = useCallback((order) => {
     const canonicalId = getCanonicalDriverId(order.driverId);
     return canonicalId === order.driverId ? order : { ...order, driverId: canonicalId };
-  }
+  }, [getCanonicalDriverId]);
 
-  async function loadOrdersForDate(date) {
+  const loadOrders = useCallback(async () => {
     if (!supabase) return;
+    const request = ++ordersRequestRef.current;
     setOrdersLoading(true);
-    setOrdersTableError('');
+    setOrdersReadError('');
     try {
       const rows = await listAllOrders();
+      // The payment queue reloads after its last write. Until then, keep the
+      // current selections even if a refresh returns an older server snapshot.
+      if (request !== ordersRequestRef.current || pendingPaymentsRef.current.size > 0) return;
       const mapped = rows.map(mapDbOrder).map(canonicalizeOrderDriver);
       ordersRef.current = mapped;
       setOrders(mapped);
-    } catch (error) {
-      setOrdersTableError(error.message || '读取 orders 表失败');
+    } catch {
+      if (request === ordersRequestRef.current) setOrdersReadError('无法读取订单，请刷新重试。');
     } finally {
-      setOrdersLoading(false);
+      if (request === ordersRequestRef.current) setOrdersLoading(false);
     }
+  }, [canonicalizeOrderDriver]);
+
+  function refreshOrders() {
+    setOrdersTableError('');
+    return loadOrders();
   }
 
-
-  async function loadDrivers() {
+  const loadDrivers = useCallback(async () => {
     if (!supabase) return;
     try {
       const rows = await listDrivers();
@@ -577,7 +567,7 @@ export default function TakeawayOrder() {
     } catch (error) {
       setOrdersTableError(error.message || '读取司机列表失败');
     }
-  }
+  }, [canonicalizeOrderDriver]);
 
   async function loadCustomers() {
     if (!supabase) return;
@@ -631,13 +621,13 @@ export default function TakeawayOrder() {
 
   useEffect(() => {
     if (!supabase) return;
-    loadOrdersForDate(todayOrdersDate);
-  }, [todayOrdersDate]);
+    loadOrders();
+  }, [loadOrders, todayOrdersDate]);
 
   useEffect(() => {
     if (!supabase) return;
     loadDrivers();
-  }, []);
+  }, [loadDrivers]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -715,58 +705,61 @@ export default function TakeawayOrder() {
   }
 
   async function saveOrder(e) {
-    if (!isAdmin) { setOrdersTableError('仅管理员可修改数据'); return; }
     e.preventDefault();
-    if (!orderForm.customerId || !orderForm.address || !orderForm.phone) return;
+    if (!isAdmin) { setOrdersTableError('仅管理员可修改数据'); return; }
+    if (orderSaving || !orderForm.customerId || !orderForm.address || !orderForm.phone) return;
 
-    const savedDate = orderForm.date;
-    const nextCustomer = await ensureCustomerExists(orderForm);
-    const nextCustomers = customersRef.current.some((c) => c.id === nextCustomer.id)
-    ? customersRef.current.map((c) => (c.id === nextCustomer.id ? nextCustomer : c))
-    : [nextCustomer, ...customersRef.current];
-
-    const existingOrder = orders.find((o) => o.id === editingOrderId);
-    const nextRouteOrder = existingOrder?.routeOrder
-      || (orders.filter((o) => o.date === orderForm.date).reduce((max, o) => Math.max(max, Number(o.routeOrder || 0)), 0) + 1);
-
-    const validDriverId = (drivers || []).some((d) => d.id === orderForm.driverId)
-      ? orderForm.driverId
-      : (drivers?.[0]?.id || '');
-
-    const record = {
-      id: editingOrderId || uid(),
-      date: orderForm.date,
-      year: new Date(orderForm.date).getFullYear(),
-      week: getISOWeek(orderForm.date),
-      customerId: orderForm.customerId,
-      address: orderForm.address,
-      phone: orderForm.phone,
-      qty: Number(orderForm.qty || 1),
-      note: orderForm.note,
-      paymentMethod: existingOrder?.paymentMethod || 'other',
-      driverId: validDriverId,
-      isTemp: orderForm.isTemp,
-      paymentDone: existingOrder?.paymentDone || false,
-      menu: menusByDate[orderForm.date] || '',
-      amount: Number(settings.mealPrice) * Number(orderForm.qty || 1),
-      isFreeMeal: false,
-      createdAt: existingOrder?.createdAt || new Date().toISOString(),
-      routeOrder: nextRouteOrder,
-    };
-
-    const nextOrders = applyOrders(
-      editingOrderId ? orders.map((o) => (o.id === editingOrderId ? record : o)) : [...orders, record],
-      nextCustomers,
-      settings
-    );
-
-    const finalRecordRaw = nextOrders.find((o) => o.id === record.id) || record;
-    const finalRecord = canonicalizeOrderDriver(finalRecordRaw);
-
-    customersRef.current = nextCustomers;
-    setCustomers(nextCustomers);
-
+    setOrderSaving(true);
+    setOrdersTableError('');
     try {
+      const savedDate = orderForm.date;
+      const nextCustomer = await ensureCustomerExists(orderForm);
+      const nextCustomers = customersRef.current.some((c) => c.id === nextCustomer.id)
+      ? customersRef.current.map((c) => (c.id === nextCustomer.id ? nextCustomer : c))
+      : [nextCustomer, ...customersRef.current];
+
+      const currentOrders = ordersRef.current;
+      const existingOrder = currentOrders.find((o) => o.id === editingOrderId);
+      const nextRouteOrder = existingOrder?.routeOrder
+        || (currentOrders.filter((o) => o.date === orderForm.date).reduce((max, o) => Math.max(max, Number(o.routeOrder || 0)), 0) + 1);
+
+      const validDriverId = (drivers || []).some((d) => d.id === orderForm.driverId)
+        ? orderForm.driverId
+        : (drivers?.[0]?.id || '');
+
+      const record = {
+        id: editingOrderId || uid(),
+        date: orderForm.date,
+        year: new Date(orderForm.date).getFullYear(),
+        week: getISOWeek(orderForm.date),
+        customerId: orderForm.customerId,
+        address: orderForm.address,
+        phone: orderForm.phone,
+        qty: Number(orderForm.qty || 1),
+        note: orderForm.note,
+        paymentMethod: existingOrder?.paymentMethod || 'other',
+        driverId: validDriverId,
+        isTemp: orderForm.isTemp,
+        paymentDone: existingOrder?.paymentDone || false,
+        menu: menusByDate[orderForm.date] || '',
+        amount: Number(settings.mealPrice) * Number(orderForm.qty || 1),
+        isFreeMeal: false,
+        createdAt: existingOrder?.createdAt || new Date().toISOString(),
+        routeOrder: nextRouteOrder,
+      };
+
+      const nextOrders = applyOrders(
+        editingOrderId ? currentOrders.map((o) => (o.id === editingOrderId ? record : o)) : [...currentOrders, record],
+        nextCustomers,
+        settings
+      );
+
+      const finalRecordRaw = nextOrders.find((o) => o.id === record.id) || record;
+      const finalRecord = canonicalizeOrderDriver(finalRecordRaw);
+
+      customersRef.current = nextCustomers;
+      setCustomers(nextCustomers);
+
       if (editingOrderId) {
         await updateOrderRow(editingOrderId, {
           date: finalRecord.date,
@@ -777,10 +770,8 @@ export default function TakeawayOrder() {
           phone: finalRecord.phone,
           qty: finalRecord.qty,
           note: finalRecord.note,
-          paymentMethod: finalRecord.paymentMethod,
           driverId: finalRecord.driverId,
           isTemp: finalRecord.isTemp,
-          paymentDone: finalRecord.paymentDone,
           menu: finalRecord.menu,
           amount: finalRecord.amount,
           isFreeMeal: finalRecord.isFreeMeal,
@@ -791,101 +782,97 @@ export default function TakeawayOrder() {
       }
 
       if (savedDate === todayOrdersDate) {
-        await loadOrdersForDate(savedDate);
+        await loadOrders();
       } else {
         setTodayOrdersDate(savedDate);
       }
       setTodayDriverFilter('all');
       setActiveTab('todayOrders');
       setEditingOrderId(null);
-      setOrderForm((prev) => ({
-        ...prev,
-        customerId: '',
-        address: '',
-        phone: '',
-        qty: 1,
-        note: '',
-        isTemp: false,
-        driverId: drivers?.[0]?.id || '',
-      }));
+      setOrderForm(emptyOrderForm(savedDate, drivers?.[0]?.id));
     } catch (error) {
-      setOrdersTableError(error.message || '保存订单失败');
+      setOrdersTableError(getFriendlyErrorMessage(error, '保存订单失败'));
+    } finally {
+      setOrderSaving(false);
     }
   }
 
-  async function updateOrder(id, patch) {
+  async function updateOrder(id, { driverId }) {
     if (!isAdmin) { setOrdersTableError('仅管理员可修改数据'); return; }
-    const current = ordersRef.current.find((o) => o.id === id);
-    if (!current) return;
-
-    const merged = canonicalizeOrderDriver({
-      ...current,
-      ...patch,
-      routeOrder: patch.routeOrder ?? current.routeOrder,
-    });
-
-    const recalculated = applyOrders(
-      ordersRef.current.map((o) => (o.id === id ? merged : o)),
-      customers,
-      settings
-    );
-    const finalOrder = recalculated.find((o) => o.id === id) || merged;
-
-    await updateOrderRow(id, {
-      date: finalOrder.date,
-      year: finalOrder.year,
-      week: finalOrder.week,
-      customerId: finalOrder.customerId,
-      address: finalOrder.address,
-      phone: finalOrder.phone,
-      qty: finalOrder.qty,
-      note: finalOrder.note,
-      paymentMethod: finalOrder.paymentMethod,
-      driverId: finalOrder.driverId,
-      isTemp: finalOrder.isTemp,
-      paymentDone: finalOrder.paymentDone,
-      menu: finalOrder.menu,
-      amount: finalOrder.amount,
-      isFreeMeal: finalOrder.isFreeMeal,
-      routeOrder: finalOrder.routeOrder,
-    });
-
-    await loadOrdersForDate(todayOrdersDate);
+    setOrdersTableError('');
+    try {
+      await updateOrderRow(id, { driverId: getCanonicalDriverId(driverId) });
+      await loadOrders();
+    } catch (error) {
+      setOrdersTableError(getFriendlyErrorMessage(error, '分配骑手失败'));
+    }
   }
 
   async function updatePublicPaymentMethod(id, paymentMethod) {
-    const current = ordersRef.current.find((o) => o.id === id);
+    const current = ordersRef.current.find((order) => order.id === id);
     if (!current || current.paymentMethod === paymentMethod) return;
 
-    const previousOrders = ordersRef.current;
-    const optimisticOrders = applyOrders(
-      ordersRef.current.map((o) => (o.id === id ? { ...o, paymentMethod } : o)),
-      customers,
-      settings
-    );
+    const pendingPayments = pendingPaymentsRef.current;
+    const payment = pendingPayments.get(id) || { savedMethod: current.paymentMethod };
+    const change = Symbol();
+    payment.latestChange = change;
+    pendingPayments.set(id, payment);
 
-    ordersRef.current = optimisticOrders;
-    setOrders(optimisticOrders);
+    function showPayment(method) {
+      const updated = applyOrders(
+        ordersRef.current.map((order) => order.id === id ? { ...order, paymentMethod: method } : order),
+        customersRef.current,
+        settingsRef.current
+      );
+      ordersRef.current = updated;
+      setOrders(updated);
+      return updated.find((order) => order.id === id);
+    }
+
+    const finalOrder = showPayment(paymentMethod);
     setOrdersTableError('');
 
-    try {
-      if (isAdmin) {
-        const finalOrder = optimisticOrders.find((o) => o.id === id);
-        await updateOrderRow(id, {
-          paymentMethod: finalOrder?.paymentMethod || paymentMethod,
-          amount: finalOrder?.amount,
-          isFreeMeal: finalOrder?.isFreeMeal,
-        });
-      } else {
-        await updateOrderPaymentMethod(id, paymentMethod);
+    // Send rapid choices in click order and only roll back a failed latest choice.
+    const write = paymentWritesRef.current.then(async () => {
+      try {
+        if (isAdmin) {
+          await updateOrderRow(id, {
+            paymentMethod,
+            amount: finalOrder?.amount,
+            isFreeMeal: finalOrder?.isFreeMeal,
+          });
+        } else {
+          await updateOrderPaymentMethod(id, paymentMethod);
+        }
+        payment.savedMethod = paymentMethod;
+      } catch (error) {
+        if (payment.latestChange === change) {
+          showPayment(payment.savedMethod);
+          setOrdersTableError(getFriendlyErrorMessage(error, '更新支付方式失败'));
+        }
+      } finally {
+        if (payment.latestChange === change) pendingPayments.delete(id);
       }
+    });
 
-      await loadOrdersForDate(todayOrdersDate);
-    } catch (error) {
-      ordersRef.current = previousOrders;
-      setOrders(previousOrders);
-      setOrdersTableError(getFriendlyErrorMessage(error, '更新支付方式失败'));
+    paymentWritesRef.current = write;
+    await write;
+    if (pendingPayments.size === 0) await loadOrders();
+  }
+
+  function showAdminLogin() {
+    accountDialogRef.current?.showModal();
+  }
+
+  function startNewOrder() {
+    if (!isAdmin) {
+      showAdminLogin();
+      return;
     }
+    setOrdersTableError('');
+    setEditingOrderId(null);
+    setOrderForm(emptyOrderForm(todayOrdersDate, drivers?.[0]?.id));
+    setActiveTab('orders');
   }
 
   function editOrder(order) {
@@ -905,9 +892,14 @@ export default function TakeawayOrder() {
 
   async function deleteOrder(id) {
     if (!isAdmin) { setOrdersTableError('仅管理员可修改数据'); return; }
-    await deleteOrderRow(id);
-    if (editingOrderId === id) setEditingOrderId(null);
-    await loadOrdersForDate(todayOrdersDate);
+    setOrdersTableError('');
+    try {
+      await deleteOrderRow(id);
+      if (editingOrderId === id) setEditingOrderId(null);
+      await loadOrders();
+    } catch (error) {
+      setOrdersTableError(getFriendlyErrorMessage(error, '删除订单失败'));
+    }
   }
 
   async function updateCustomerManualCash(customerId, value) {
@@ -1049,7 +1041,7 @@ export default function TakeawayOrder() {
       });
     }
 
-    await loadOrdersForDate(todayOrdersDate);
+    await loadOrders();
     } catch (error) {
     setOrdersTableError(getFriendlyErrorMessage(error, '更新客户失败'));
     }
@@ -1069,7 +1061,7 @@ export default function TakeawayOrder() {
 
     await deleteCustomerRow(rowId);
     await loadCustomers();
-    await loadOrdersForDate(todayOrdersDate);
+    await loadOrders();
 
     if (editingCustomerRowId === rowId) {
     setEditingCustomerRowId(null);
@@ -1144,7 +1136,7 @@ export default function TakeawayOrder() {
 
     await deleteDriverRow(driverId);
     await loadDrivers();
-    await loadOrdersForDate(todayOrdersDate);
+    await loadOrders();
 
     setOrderForm((prev) => ({
     ...prev,
@@ -1243,12 +1235,9 @@ export default function TakeawayOrder() {
     return sortOrdersForRoute(orders.filter((o) => o.date === todayOrdersDate));
   }, [orders, todayOrdersDate]);
 
-  const visibleDriverOrders = useMemo(() => {
-    if (driverViewMode === 'admin') {
-      return driverPageFilter === 'all' ? driverOrdersToday : driverOrdersToday.filter((o) => o.driverId === driverPageFilter);
-    }
-    return driverPageFilter === 'all' ? [] : driverOrdersToday.filter((o) => o.driverId === driverPageFilter);
-  }, [driverOrdersToday, driverPageFilter, driverViewMode]);
+  const visibleDriverOrders = driverPageFilter === 'all'
+    ? driverOrdersToday
+    : driverOrdersToday.filter((order) => order.driverId === driverPageFilter);
 
   const normalDriverOrders = visibleDriverOrders.filter((o) => !o.isTemp);
   const tempDriverOrders = visibleDriverOrders.filter((o) => o.isTemp);
@@ -1288,8 +1277,14 @@ export default function TakeawayOrder() {
       .filter((order) => order.date === todayOrdersDate)
       .map((order) => ({ id: order.id, routeOrder: order.routeOrder }));
 
-    await batchUpdateRouteOrders(updates);
-    await loadOrdersForDate(todayOrdersDate);
+    setOrdersTableError('');
+    try {
+      await batchUpdateRouteOrders(updates);
+      await loadOrders();
+    } catch (error) {
+      setOrdersTableError(getFriendlyErrorMessage(error, '调整配送顺序失败'));
+      await loadOrders();
+    }
   }
 
 
@@ -1362,161 +1357,145 @@ export default function TakeawayOrder() {
     [customers, customerSearch, orders]
   );
 
+  const orderError = ordersTableError || ordersReadError;
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 p-6">
-      <div className="max-w-7xl mx-auto space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-bold">中餐外卖录单系统</h1>
-            <p className="text-sm text-slate-600">已切换为 Supabase 真表数据模式，支持真实业务读写。</p>
-            <p className="text-xs mt-1 text-slate-500">{syncError ? `⚠️ ${syncError}` : '✅ Supabase 真表已连接'}</p>
-          </div>
-          <div className="flex gap-2 flex-wrap items-center">
-            <input
-              value={adminEmailInput}
-              onChange={(e) => setAdminEmailInput(e.target.value)}
-              placeholder="管理员邮箱"
-              className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
-            />
-            {!isAdmin ? (
-              <button onClick={sendAdminMagicLink} className="px-3 py-2 rounded-xl border bg-white">管理员登录</button>
-            ) : (
-              <button onClick={logoutAdmin} className="px-3 py-2 rounded-xl border bg-white">退出管理员</button>
-            )}
-            <span className={`text-xs px-2 py-1 rounded ${isAdmin ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
-              {isAdmin ? `管理员: ${authUserEmail || '已登录'}` : '访客只读'}
-            </span>
-            {TABS.map(([key, label]) => (
-              <button
-                key={key}
-                onClick={() => setActiveTab(key)}
-                className={`px-4 py-2 rounded-xl border ${activeTab === key ? 'bg-slate-900 text-white border-slate-900' : 'bg-white border-slate-300'}`}
-              >
-                {label}
-              </button>
-            ))}
-</div>
-        </div>
-        {activeTab === 'orders' && (
-          <OrdersTab
-            saveOrder={saveOrder}
-            orderForm={orderForm}
-            setOrderForm={setOrderForm}
-            matchingCustomers={matchingCustomers}
-            fillFromCustomer={fillFromCustomer}
-            selectedCustomerStats={selectedCustomerStats}
-            settings={settings}
-            drivers={drivers}
-            editingOrderId={editingOrderId}
-            fmtMoney={fmtMoney}
-            getISOWeek={getISOWeek}
-            errorMessage={ordersTableError}
-          />
-        )}
-        {activeTab === 'todayOrders' && (
-          <TodayOrdersTab
-            ordersLoading={ordersLoading}
-            ordersTableError={ordersTableError}
-            todayOrdersDate={todayOrdersDate}
-            setTodayOrdersDate={setTodayOrdersDate}
-            todayDriverFilter={todayDriverFilter}
-            setTodayDriverFilter={setTodayDriverFilter}
-            drivers={drivers}
-            getDriverColorClass={getDriverColorClass}
-            currentDayOrders={currentDayOrders}
-            todaySummary={todayOrdersSummary}
-            driverMap={driverMap}
-            isAdmin={isAdmin}
-            updateOrder={updateOrder}
-            updatePaymentMethod={updatePublicPaymentMethod}
-            moveOrder={moveOrder}
-            editOrder={editOrder}
-            deleteOrder={deleteOrder}
-          />
-        )}
-        {activeTab === 'customers' && (
-          <CustomersTab
-            customerSearch={customerSearch}
-            setCustomerSearch={setCustomerSearch}
-            newCustomerForm={newCustomerForm}
-            setNewCustomerForm={setNewCustomerForm}
-            addCustomer={addCustomer}
-            customerRows={customerRows}
-            editingCustomerRowId={editingCustomerRowId}
-            updateCustomer={updateCustomer}
-            updateCustomerManualCash={updateCustomerManualCash}
-            setEditingCustomerRowId={setEditingCustomerRowId}
-            deleteCustomer={deleteCustomer}
-            errorMessage={ordersTableError}
-            syncCustomersFromOrders={syncCustomersFromOrders}
-            isAdmin={isAdmin}
-          />
-        )}
-        {activeTab === 'dashboard' && (
-          <DashboardTab
-            filters={filters}
-            setFilters={setFilters}
-            todayStr={todayStr}
-            dashboard={dashboard}
-            filteredOrders={filteredOrders}
-            fmtMoney={fmtMoney}
-            drivers={drivers}
-            getDriverColorClass={getDriverColorClass}
-            writeDriverFeeToCashflow={writeDriverFeeToCashflow}
-            exportDashboardOrders={exportDashboardOrders}
-          />
-        )}
-        {activeTab === 'cashflow' && (
-          <CashflowTab
-            expenseForm={expenseForm}
-            setExpenseForm={setExpenseForm}
-            addExpense={addExpense}
-            expenses={expenses}
-            fmtMoney={fmtMoney}
-            cashflow={cashflow}
-          />
-        )}
-        {activeTab === 'driver' && (
-          <DriverTab
-            driverViewMode={driverViewMode}
-            setDriverViewMode={setDriverViewMode}
-            driverPageFilter={driverPageFilter}
-            setDriverPageFilter={setDriverPageFilter}
-            drivers={drivers}
-            getDriverColorClass={getDriverColorClass}
-            driverMap={driverMap}
-            normalDriverOrders={normalDriverOrders}
-            tempDriverOrders={tempDriverOrders}
-            updatePaymentMethod={updatePublicPaymentMethod}
-          />
-        )}
-        {activeTab === 'settings' && (
-          <SettingsTab
-            settings={settings}
-            setSettings={setSettings}
-            customers={customers}
-            setOrders={setOrders}
-            ordersRef={ordersRef}
-            refreshFreeMealStatus={refreshFreeMealStatus}
-            persistSettings={persistSettings}
-            todayOrdersDate={todayOrdersDate}
-            setTodayOrdersDate={setTodayOrdersDate}
-            menusByDate={menusByDate}
-            setMenusByDate={setMenusByDate}
-            saveMenuForDate={saveMenuForDate}
-            drivers={drivers}
-            getDriverColorClass={getDriverColorClass}
-            renameDriver={renameDriver}
-            updateDriverRate={updateDriverRate}
-            removeDriver={removeDriver}
-            newDriverName={newDriverName}
-            setNewDriverName={setNewDriverName}
-            newDriverRate={newDriverRate}
-            setNewDriverRate={setNewDriverRate}
-            addDriver={addDriver}
-          />
-        )}
-      </div>
-    </div>
+    <WorkspaceShell
+      activeTab={activeTab}
+      onNavigate={setActiveTab}
+      accountDialogRef={accountDialogRef}
+      isAdmin={isAdmin}
+      authUserEmail={authUserEmail}
+      onSendLoginLink={sendAdminMagicLink}
+      onLogout={logoutAdmin}
+    >
+      {activeTab === 'orders' && (
+        <OrdersTab
+          saveOrder={saveOrder}
+          orderForm={orderForm}
+          setOrderForm={setOrderForm}
+          matchingCustomers={matchingCustomers}
+          fillFromCustomer={fillFromCustomer}
+          selectedCustomerStats={selectedCustomerStats}
+          settings={settings}
+          drivers={drivers}
+          editingOrderId={editingOrderId}
+          fmtMoney={fmtMoney}
+          onBack={() => setActiveTab('todayOrders')}
+          isAdmin={isAdmin}
+          onAdminLogin={showAdminLogin}
+          orderSaving={orderSaving}
+          errorMessage={ordersTableError}
+        />
+      )}
+      {activeTab === 'todayOrders' && (
+        <TodayOrdersTab
+          ordersLoading={ordersLoading}
+          ordersTableError={orderError}
+          onRefresh={refreshOrders}
+          refreshAvailable={Boolean(supabase)}
+          onNewOrder={startNewOrder}
+          todayOrdersDate={todayOrdersDate}
+          setTodayOrdersDate={setTodayOrdersDate}
+          todayDriverFilter={todayDriverFilter}
+          setTodayDriverFilter={setTodayDriverFilter}
+          drivers={drivers}
+          currentDayOrders={currentDayOrders}
+          todaySummary={todayOrdersSummary}
+          driverMap={driverMap}
+          isAdmin={isAdmin}
+          updateOrder={updateOrder}
+          updatePaymentMethod={updatePublicPaymentMethod}
+          moveOrder={moveOrder}
+          editOrder={editOrder}
+          deleteOrder={deleteOrder}
+        />
+      )}
+      {activeTab === 'customers' && (
+        <CustomersTab
+          customerSearch={customerSearch}
+          setCustomerSearch={setCustomerSearch}
+          newCustomerForm={newCustomerForm}
+          setNewCustomerForm={setNewCustomerForm}
+          addCustomer={addCustomer}
+          customerRows={customerRows}
+          editingCustomerRowId={editingCustomerRowId}
+          updateCustomer={updateCustomer}
+          updateCustomerManualCash={updateCustomerManualCash}
+          setEditingCustomerRowId={setEditingCustomerRowId}
+          deleteCustomer={deleteCustomer}
+          errorMessage={ordersTableError}
+          syncCustomersFromOrders={syncCustomersFromOrders}
+          isAdmin={isAdmin}
+        />
+      )}
+      {activeTab === 'dashboard' && (
+        <DashboardTab
+          filters={filters}
+          setFilters={setFilters}
+          todayStr={todayStr}
+          dashboard={dashboard}
+          filteredOrders={filteredOrders}
+          fmtMoney={fmtMoney}
+          drivers={drivers}
+          getDriverColorClass={getDriverColorClass}
+          writeDriverFeeToCashflow={writeDriverFeeToCashflow}
+          exportDashboardOrders={exportDashboardOrders}
+        />
+      )}
+      {activeTab === 'cashflow' && (
+        <CashflowTab
+          expenseForm={expenseForm}
+          setExpenseForm={setExpenseForm}
+          addExpense={addExpense}
+          expenses={expenses}
+          fmtMoney={fmtMoney}
+          cashflow={cashflow}
+        />
+      )}
+      {activeTab === 'driver' && (
+        <DriverTab
+          todayOrdersDate={todayOrdersDate}
+          setTodayOrdersDate={setTodayOrdersDate}
+          ordersLoading={ordersLoading}
+          ordersTableError={orderError}
+          onRefresh={refreshOrders}
+          refreshAvailable={Boolean(supabase)}
+          driverPageFilter={driverPageFilter}
+          setDriverPageFilter={setDriverPageFilter}
+          drivers={drivers}
+          driverMap={driverMap}
+          normalDriverOrders={normalDriverOrders}
+          tempDriverOrders={tempDriverOrders}
+          updatePaymentMethod={updatePublicPaymentMethod}
+        />
+      )}
+      {activeTab === 'settings' && (
+        <SettingsTab
+          settings={settings}
+          setSettings={setSettings}
+          customers={customers}
+          setOrders={setOrders}
+          ordersRef={ordersRef}
+          refreshFreeMealStatus={refreshFreeMealStatus}
+          persistSettings={persistSettings}
+          todayOrdersDate={todayOrdersDate}
+          setTodayOrdersDate={setTodayOrdersDate}
+          menusByDate={menusByDate}
+          setMenusByDate={setMenusByDate}
+          saveMenuForDate={saveMenuForDate}
+          drivers={drivers}
+          getDriverColorClass={getDriverColorClass}
+          renameDriver={renameDriver}
+          updateDriverRate={updateDriverRate}
+          removeDriver={removeDriver}
+          newDriverName={newDriverName}
+          setNewDriverName={setNewDriverName}
+          newDriverRate={newDriverRate}
+          setNewDriverRate={setNewDriverRate}
+          addDriver={addDriver}
+        />
+      )}
+    </WorkspaceShell>
   );
 }
